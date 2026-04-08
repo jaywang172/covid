@@ -1,0 +1,193 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{longtable}
+\usepackage{xcolor}
+\usepackage{listings}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  urlcolor=blue
+}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  columns=fullflexible
+}
+
+\title{COVID-19 / Normal / Pneumonia Chest X-ray Classification\\Implementation and Benchmark Report}
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section{Program Code}
+The program code is organized into modular Python files and can be uploaded together with this \LaTeX{} report as one package.
+
+\begin{itemize}
+\item \texttt{main.py}: command-line entry point for training, testing, and benchmark comparison.
+\item \texttt{data\_covid.py}: dataset loading, class filtering, grayscale conversion, augmentation, and stratified train/validation/test split.
+\item \texttt{morphology.py}: morphology-based preprocessing for chest X-ray enhancement.
+\item \texttt{models\_zoo.py}: classic CNN backbones including ResNet18, DenseNet121, and VGG16.
+\item \texttt{lit\_classifier.py}: PyTorch Lightning training module and metric logging.
+\item \texttt{benchmark\_utils.py}: confusion matrix, AUROC, F1-score, and report generation.
+\end{itemize}
+
+The benchmark command used in this experiment was:
+
+\begin{lstlisting}
+python main.py --data_root "c:\Users\User\Desktop\covid" --batch_size 32 --num_workers 2 --morphology compare --epochs 10 --patience 4 --models resnet18,densenet121,vgg16 --out runs_compare
+\end{lstlisting}
+
+\section{Implementation Process}
+
+\subsection{Dataset}
+The dataset was taken from Kaggle:
+\url{https://www.kaggle.com/datasets/amanullahasraf/covid19-pneumonia-normal-chest-xray-pa-dataset/data}
+
+The local dataset used in this experiment contained three classes:
+\begin{itemize}
+\item COVID: 2313 images
+\item Normal: 2313 images
+\item Pneumonia: 2313 images
+\end{itemize}
+
+Therefore, the dataset was class-balanced in the current local setup. Following the CNN workflow introduced in the course material, the data were split into training, validation, and test sets using a stratified split with ratios approximately equal to 70\% / 15\% / 15\%.
+
+\subsection{Data Preprocessing}
+The input images were converted from RGB to grayscale because chest X-ray diagnosis mainly depends on structural intensity patterns rather than natural-image color information. The model input size was resized to $224 \times 224$.
+
+To improve local contrast and emphasize pathological structures, a morphology-based preprocessing pipeline was applied:
+\begin{itemize}
+\item CLAHE for adaptive contrast enhancement
+\item Morphological opening to suppress small isolated noise
+\item Morphological closing to fill small dark gaps
+\item Top-hat and black-hat transforms to emphasize bright and dark local details
+\end{itemize}
+
+For training data augmentation, the following transforms were used:
+\begin{itemize}
+\item random horizontal flip
+\item random vertical flip
+\item small random rotation
+\item Gaussian blur
+\item random gamma correction
+\item Gaussian noise
+\item normalization
+\end{itemize}
+
+Validation and test images were only resized and normalized so that evaluation reflected the actual model generalization ability.
+
+\subsection{Neural Network Architecture}
+Three classic CNN architectures were benchmarked:
+
+\begin{itemize}
+\item \textbf{ResNet18}: a residual network with skip connections that helps stable optimization.
+\item \textbf{DenseNet121}: a densely connected CNN that encourages feature reuse and efficient gradient flow.
+\item \textbf{VGG16-BN}: a deeper sequential convolutional model with batch normalization.
+\end{itemize}
+
+Because the original pretrained models were designed for 3-channel natural images, the first convolution layer was modified to accept one-channel grayscale input. The new single-channel kernel weights were initialized by averaging the original RGB kernels. The final classifier layer was replaced by a 3-class output layer.
+
+\subsection{Training Strategy}
+The implementation used PyTorch and PyTorch Lightning. All benchmark models were trained with:
+
+\begin{itemize}
+\item optimizer: AdamW
+\item learning rate: $1 \times 10^{-4}$
+\item weight decay: $1 \times 10^{-2}$
+\item label smoothing: 0.05
+\item batch size: 32
+\item maximum epochs: 10
+\item early stopping patience: 4
+\item learning-rate scheduler: ReduceLROnPlateau
+\end{itemize}
+
+During implementation, VGG16 triggered a CUDA warning related to deterministic backward for adaptive average pooling. To keep the run stable, the trainer configuration was changed from strict deterministic mode to \texttt{deterministic="warn"}, which keeps reproducibility warnings while allowing the training process to continue.
+
+\section{Results}
+
+\subsection{Benchmark Summary}
+Table~\ref{tab:benchmark} summarizes the final test-set performance of the three CNN backbones.
+
+\begin{table}[H]
+\centering
+\caption{Benchmark results on the test set}
+\label{tab:benchmark}
+\begin{tabular}{lccc}
+\toprule
+Model & Accuracy & Macro F1 & Macro AUROC \\
+\midrule
+DenseNet121 & 0.9633 & 0.9634 & 0.9953 \\
+ResNet18 & 0.9643 & 0.9644 & 0.9938 \\
+VGG16-BN & 0.9585 & 0.9587 & 0.9930 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+From the benchmark, DenseNet121 achieved the highest macro AUROC, while ResNet18 achieved the highest accuracy and macro F1. VGG16-BN also performed strongly, but was slightly behind the other two models in final classification performance.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{report_assets/benchmark_bar.png}
+\caption{Overall benchmark comparison of the three CNN models}
+\end{figure}
+
+\subsection{Training Histories}
+The training histories indicate that all three models converged well under the current preprocessing and augmentation settings.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{report_assets/resnet18_history.png}
+\caption{ResNet18 training history}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{report_assets/densenet121_history.png}
+\caption{DenseNet121 training history}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{report_assets/vgg16_history.png}
+\caption{VGG16-BN training history}
+\end{figure}
+
+\subsection{Confusion Matrices}
+The confusion matrices show that the major confusion happened between the \textit{Normal} and \textit{Pneumonia} classes, while the \textit{COVID} class was generally recognized very well by all three models.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.48\textwidth]{report_assets/resnet18_confusion.png}
+\includegraphics[width=0.48\textwidth]{report_assets/densenet121_confusion.png}
+\caption{Confusion matrices of ResNet18 and DenseNet121}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.48\textwidth]{report_assets/vgg16_confusion.png}
+\caption{Confusion matrix of VGG16-BN}
+\end{figure}
+
+\subsection{Discussion}
+Several observations can be made from the benchmark:
+\begin{itemize}
+\item All three pretrained CNN models achieved strong performance, with test accuracy above 95.8\%.
+\item Morphology-enhanced grayscale preprocessing was effective for this chest X-ray task and was compatible with all benchmark models.
+\item DenseNet121 achieved the best ranking in macro AUROC, suggesting slightly better class-separation ability.
+\item ResNet18 remained the best practical trade-off because it reached the highest accuracy with a much smaller parameter count than VGG16-BN.
+\item VGG16-BN obtained competitive results, but required substantially more parameters and GPU memory.
+\end{itemize}
+
+\section{Conclusion}
+This implementation built a complete chest X-ray classification pipeline for COVID, Normal, and Pneumonia images using morphology-based preprocessing and classic CNN models. The benchmark demonstrated that all three networks performed well, and DenseNet121 / ResNet18 were the strongest choices in this experiment. In practice, ResNet18 is the most efficient option, while DenseNet121 provides the best overall ranking in AUROC.
+
+\end{document}

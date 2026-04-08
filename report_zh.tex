@@ -1,0 +1,200 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{longtable}
+\usepackage{xcolor}
+\usepackage{listings}
+
+\setmainfont{Times New Roman}
+\setCJKmainfont{Noto Serif TC}
+\setCJKsansfont{Noto Sans TC}
+\setCJKmonofont{MingLiU}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  urlcolor=blue
+}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  columns=fullflexible
+}
+
+\title{COVID-19／Normal／Pneumonia 胸部 X 光分類\\實作與 Benchmark 報告}
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section{程式碼}
+本實驗的程式以模組化 Python 檔案方式整理，可與本份 \LaTeX{} 報告一併打包上傳。
+
+\begin{itemize}
+\item \texttt{main.py}：訓練、測試與 benchmark 比較的命令列入口。
+\item \texttt{data\_covid.py}：資料集載入、類別過濾、灰階轉換、資料增強與分層切分。
+\item \texttt{morphology.py}：胸部 X 光影像的形態學前處理流程。
+\item \texttt{models\_zoo.py}：經典 CNN 主幹模型，包括 ResNet18、DenseNet121 與 VGG16。
+\item \texttt{lit\_classifier.py}：PyTorch Lightning 訓練模組與指標紀錄。
+\item \texttt{benchmark\_utils.py}：混淆矩陣、AUROC、F1-score 與報表輸出。
+\end{itemize}
+
+本次 benchmark 使用的指令如下：
+
+\begin{lstlisting}
+python main.py --data_root "c:\Users\User\Desktop\covid" --batch_size 32 --num_workers 2 --morphology compare --epochs 10 --patience 4 --models resnet18,densenet121,vgg16 --out runs_compare
+\end{lstlisting}
+
+\section{實作流程}
+
+\subsection{資料集}
+本實驗使用的資料集來自 Kaggle：
+\url{https://www.kaggle.com/datasets/amanullahasraf/covid19-pneumonia-normal-chest-xray-pa-dataset/data}
+
+本機實際使用的資料共有三個類別：
+\begin{itemize}
+\item COVID：2313 張
+\item Normal：2313 張
+\item Pneumonia：2313 張
+\end{itemize}
+
+因此，在本次實驗中資料集是平衡的。依照課堂投影片中 CNN 分類流程的概念，資料以分層抽樣方式切成 training、validation 與 test set，比例約為 70\% / 15\% / 15\%。
+
+\subsection{資料前處理}
+由於胸部 X 光判讀主要依賴結構與灰階強度變化，而非自然影像中的顏色資訊，因此輸入影像先由 RGB 轉為灰階。模型輸入大小統一調整為 $224 \times 224$。
+
+為了提升局部對比並強調病灶相關結構，本實驗加入形態學前處理流程，包括：
+\begin{itemize}
+\item CLAHE 自適應對比增強
+\item 開運算，用來去除小型雜訊
+\item 閉運算，用來填補小型暗洞
+\item Top-hat 與 Black-hat 轉換，用來強調局部亮部與暗部細節
+\end{itemize}
+
+針對 training set，另外使用下列資料增強：
+\begin{itemize}
+\item 隨機水平翻轉
+\item 隨機垂直翻轉
+\item 小角度隨機旋轉
+\item Gaussian blur
+\item 隨機 gamma 校正
+\item Gaussian noise
+\item normalization
+\end{itemize}
+
+Validation 與 test 只做 resize 與 normalize，使評估結果較能反映模型的真實泛化能力。
+
+\subsection{神經網路架構}
+本實驗 benchmark 了三種經典 CNN 架構：
+
+\begin{itemize}
+\item \textbf{ResNet18}：具有 skip connection 的殘差網路，有助於穩定訓練。
+\item \textbf{DenseNet121}：採用 dense connection，可強化特徵重用與梯度傳遞。
+\item \textbf{VGG16-BN}：較深的序列式卷積網路，並搭配 batch normalization。
+\end{itemize}
+
+由於原始預訓練模型是針對 3-channel 自然影像設計，因此本實驗將第一層 convolution 改為接受單通道灰階輸入。新的單通道卷積權重以前一版 RGB kernel 的平均值初始化，最後的分類層則改成 3 類輸出。
+
+\subsection{訓練策略}
+本實驗使用 PyTorch 與 PyTorch Lightning 完成訓練流程。所有 benchmark 模型皆使用：
+
+\begin{itemize}
+\item optimizer：AdamW
+\item learning rate：$1 \times 10^{-4}$
+\item weight decay：$1 \times 10^{-2}$
+\item label smoothing：0.05
+\item batch size：32
+\item maximum epochs：10
+\item early stopping patience：4
+\item learning-rate scheduler：ReduceLROnPlateau
+\end{itemize}
+
+在實作過程中，VGG16 曾觸發與 adaptive average pooling backward 有關的 CUDA deterministic 警告。為了讓訓練可以穩定完成，trainer 設定由嚴格的 deterministic mode 改成 \texttt{deterministic="warn"}，也就是保留可重現性警告，但不會因為該 operation 缺乏 deterministic implementation 而直接中止。
+
+\section{結果}
+
+\subsection{Benchmark 摘要}
+表 \ref{tab:benchmark-zh} 整理了三個 CNN 主幹模型在 test set 上的最終表現。
+
+\begin{table}[H]
+\centering
+\caption{測試集 benchmark 結果}
+\label{tab:benchmark-zh}
+\begin{tabular}{lccc}
+\toprule
+Model & Accuracy & Macro F1 & Macro AUROC \\
+\midrule
+DenseNet121 & 0.9633 & 0.9634 & 0.9953 \\
+ResNet18 & 0.9643 & 0.9644 & 0.9938 \\
+VGG16-BN & 0.9585 & 0.9587 & 0.9930 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+從 benchmark 結果來看，DenseNet121 擁有最高的 macro AUROC，而 ResNet18 則具有最高的 accuracy 與 macro F1。VGG16-BN 也達到相當不錯的表現，但整體仍略低於前兩者。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{report_assets/benchmark_bar.png}
+\caption{三種 CNN 模型的整體 benchmark 比較}
+\end{figure}
+
+\subsection{訓練歷程}
+從 training history 可以看出，三個模型在目前的前處理與資料增強設定下都能穩定收斂。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{report_assets/resnet18_history.png}
+\caption{ResNet18 訓練歷程}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{report_assets/densenet121_history.png}
+\caption{DenseNet121 訓練歷程}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{report_assets/vgg16_history.png}
+\caption{VGG16-BN 訓練歷程}
+\end{figure}
+
+\subsection{混淆矩陣}
+從混淆矩陣可觀察到，主要混淆發生在 \textit{Normal} 與 \textit{Pneumonia} 之間；相對地，\textit{COVID} 類別在三個模型中都辨識得相當穩定。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.48\textwidth]{report_assets/resnet18_confusion.png}
+\includegraphics[width=0.48\textwidth]{report_assets/densenet121_confusion.png}
+\caption{ResNet18 與 DenseNet121 的混淆矩陣}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.48\textwidth]{report_assets/vgg16_confusion.png}
+\caption{VGG16-BN 的混淆矩陣}
+\end{figure}
+
+\subsection{討論}
+根據 benchmark 結果，可得到以下觀察：
+\begin{itemize}
+\item 三個預訓練 CNN 模型皆有良好表現，test accuracy 都高於 95.8\%。
+\item 形態學增強後的灰階前處理對胸部 X 光分類任務是有效的，且能與三種 benchmark 模型相容。
+\item DenseNet121 在 macro AUROC 上排名最佳，代表其類別分離能力略優。
+\item ResNet18 在參數量遠小於 VGG16-BN 的情況下，仍得到最高 accuracy，因此是較好的效能與成本折衷選擇。
+\item VGG16-BN 雖然結果也具競爭力，但需要明顯較多的參數量與 GPU 記憶體。
+\end{itemize}
+
+\section{結論}
+本實驗建立了一套完整的胸部 X 光三分類流程，用以區分 COVID、Normal 與 Pneumonia，並結合形態學前處理與經典 CNN 模型進行 benchmark。結果顯示三種網路都能達到不錯表現，而 DenseNet121 與 ResNet18 是本次實驗中最具代表性的兩個模型。若從實務角度考量，ResNet18 具有最高效率；若以整體 AUROC 排名來看，DenseNet121 則是最佳模型。
+
+\end{document}
